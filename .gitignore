@@ -1,0 +1,26 @@
+# 依賴
+node_modules/
+
+# Hardhat 編譯產出（可由 npx hardhat compile 重新產生）
+artifacts/
+cache/
+
+# 合約部署 artifact（可由 scripts/start-chains.sh 重新產生）
+build/
+
+# 執行期間產生的 log 與 PID
+logs/
+
+# 壓力測試 Excel 報表（執行結果，非程式碼）
+reports/*.xlsx
+
+# 環境設定（敏感資訊慣例不上傳）
+oracle/.env
+.env
+
+# Claude Code 本機設定（保留 skills/，排除本機設定）
+.claude/settings.local.json
+
+# 系統檔
+.DS_Store
+Thumbs.db

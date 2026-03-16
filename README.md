@@ -2,42 +2,61 @@
 
 ## 環境需求
 
-- Node.js >= 18.x（實測 v24.13.1）
+- Node.js >= 18.x（實測 v24.13.1，需支援內建 `fetch`）
 - npm >= 9.x
 - Linux（Ubuntu 20.04+ / Debian 11+）
 
+---
+
 ## 架構說明
+
+### 雙向橋接架構（A↔B）
 
 ```
 Chain A (port 8545, chainId 31337)
-  └─ LockBridge.sol
-       用戶呼叫 lockAndBridge() → 鎖定 ETH
-       發出 CrossChainRequest 事件
-            │
-            ▼ Oracle 監聽（WebSocket）
+  ├─ LockBridge.sol    ← A→B 鎖定端：lockAndBridge() 鎖定 ETH，發出 CrossChainRequest
+  └─ ReleaseBridge.sol ← B→A 釋放端：Oracle 呼叫 release() 釋放給接收者
+
+                │ Oracle 監聽 Chain A CrossChainRequest（WebSocket）
+                │ Oracle 監聽 Chain B CrossChainRequest（WebSocket）
+                ▼
+
 Oracle (Node.js + Web3.js v4)
-  └─ LockQueue.js（FIFO 序列化佇列）
-       確保請求依序處理，防止重複釋放
-            │
-            ▼ 呼叫 release()
+  ├─ queueAtoB — FIFO 序列化佇列（A→B 請求）
+  └─ queueBtoA — FIFO 序列化佇列（B→A 請求）
+     兩個佇列獨立運作，互不阻塞
+
+                │ 呼叫目標鏈 release()
+                ▼
+
 Chain B (port 8546, chainId 31337)
-  └─ ReleaseBridge.sol
-       processedRequests mapping 防止重複
-       呼叫 recipient.transfer(amount)
+  ├─ ReleaseBridge.sol ← A→B 釋放端：Oracle 呼叫 release() 釋放給接收者
+  └─ LockBridge.sol    ← B→A 鎖定端：lockAndBridge() 鎖定 ETH，發出 CrossChainRequest
 ```
 
+### 合約部署對照
+
+| 合約 | Chain A | Chain B |
+|------|---------|---------|
+| `LockBridge` | A→B 鎖定端 | B→A 鎖定端 |
+| `ReleaseBridge` | B→A 釋放端（預存 100 ETH） | A→B 釋放端（預存 100 ETH） |
+
 ### 安全機制
+
 - **合約層**：`noReentrant` modifier + `nextNonce` + `processedRequests` 三重保護
-- **Oracle 層**：`LockQueue` FIFO 序列化，大量併發下仍安全
+- **Oracle 層**：`LockQueue` FIFO 序列化，大量併發與 TOD 重排下仍安全
 
 ### UI 連鏈方式
-瀏覽器不直接連 8545/8546（Hardhat CORS preflight 不允許 POST，會被瀏覽器擋住）。
+
+瀏覽器不直接連 8545/8546（Hardhat CORS preflight 不允許 POST）。
 改由 Express 伺服器代理：
 
 ```
 瀏覽器 → localhost:3000/rpc/chainA → 127.0.0.1:8545
 瀏覽器 → localhost:3000/rpc/chainB → 127.0.0.1:8546
 ```
+
+---
 
 ## 快速開始
 
@@ -55,19 +74,11 @@ bash scripts/start-chains.sh
 
 此步驟會：
 - 啟動 Chain A（port 8545）和 Chain B（port 8546）
-- 使用 Hardhat 編譯並部署 LockBridge 和 ReleaseBridge（`scripts/deploy.js`）
-- 預存 100 ETH 到 ReleaseBridge
-- 啟動 Oracle 中繼服務
+- 編譯並部署四個合約（每條鏈各 LockBridge + ReleaseBridge）
+- 各自預存 100 ETH 到 ReleaseBridge
+- 啟動 Oracle 雙向中繼服務
 
-### 3. （選用）即時監控交易流程
-
-另開一個終端執行：
-
-```bash
-bash scripts/monitor.sh
-```
-
-### 4. 啟動使用者介面
+### 3. 啟動使用者介面
 
 ```bash
 bash scripts/start-ui.sh
@@ -75,49 +86,66 @@ bash scripts/start-ui.sh
 
 開啟瀏覽器：http://localhost:3000
 
-### 5. 自動壓力測試
+UI 功能：
+- 切換交易方向（A→B / B→A）
+- 顯示四個合約的即時餘額
+- 發送跨鏈交易並查看交易記錄
+
+### 4. 壓力測試
+
+#### 一般模式（持續吞吐量測試）
 
 ```bash
-# 預設：600秒、10併發、每筆 0.001 ETH
+# 預設：60 秒、10 筆/批、每筆 0.001 ETH、A→B 方向
 bash scripts/auto-stress-test.sh
 
-# 自訂：[秒數] [最大併發] [每筆ETH金額]
-bash scripts/auto-stress-test.sh 300 20 0.0001
+# 自訂：[秒數] [批次併發數] [每筆ETH] [tod-mode] [gas-step Gwei] [方向]
+bash scripts/auto-stress-test.sh 300 20 0.001 false 1 AtoB
+bash scripts/auto-stress-test.sh 120 10 0.001 false 1 BtoA
 ```
+
+#### TOD 分析模式（驗證 lock 序列化正確性）
+
+```bash
+# 60 秒、10 筆/批、gas 步距 2 Gwei
+bash scripts/auto-stress-test.sh 60 10 0.001 true 2 AtoB
+```
+
+TOD 模式原理：
+1. 每批暫停 `automine`，所有 tx 同時進入 mempool
+2. 批次內每筆 gasPrice 遞增（tx[0] 最低、tx[N-1] 最高）
+3. `hardhat_mine` 強制出塊，礦工依 gasPrice 降序排列
+4. 上鏈順序 = 提交順序的反轉 → 模擬真實 TOD 重排
+5. 若所有重排筆皆成功完成釋放 → lock 序列化正確
+
+---
 
 ## 報表說明
 
-`reports/` 目錄下產出 Excel（含三個 Sheet）：
+測試結束後在 `reports/` 目錄產出 Excel 檔，共含以下 Sheet：
 
 | Sheet | 內容 |
 |-------|------|
-| 摘要 Summary | TPS、成功率、P50/P95/P99 延遲 |
-| 交易明細 Detail | 每筆交易記錄（含 TxHash、延遲、錯誤訊息） |
+| 摘要 Summary | TPS、成功率、P50/P95/P99 延遲、TOD 統計（TOD 模式才有） |
+| 交易明細 Detail | 每筆交易記錄，含 gasPrice、區塊號、txIndex、TOD 重排標記 |
 | TPS 統計 | 每秒吞吐量時序資料 |
+| 每分鐘交易量 | 每分鐘成功/失敗筆數、成功率、平均延遲、累計量，附折線圖（可直接用來畫實驗圖） |
+| TOD 批次分析 | 各批次重排情況、是否在同一區塊競爭（僅 TOD 模式） |
 
-## 即時監控交易流程
+### 每分鐘交易量 Sheet 欄位
 
-```bash
-bash scripts/monitor.sh
-```
+| 欄位 | 說明 |
+|------|------|
+| 分鐘 (Elapsed min) | 從測試開始的第幾分鐘 |
+| 成功筆數 | 該分鐘內成功交易數 |
+| 失敗筆數 | 該分鐘內失敗交易數 |
+| 總筆數 | 成功 + 失敗 |
+| 成功率 (%) | 低於 80% 標橘色警示 |
+| 平均延遲 (ms) | 該分鐘內成功交易的平均延遲 |
+| 累計成功 | 從開始到該分鐘的累計成功總量 |
+| 累計總計 | 從開始到該分鐘的累計總量 |
 
-在終端機即時顯示每筆跨鏈交易的生命週期：
-
-```
-[LOCK  ↓] 19:18:43 nonce=0 from=0xf39F...→0x7099... amount=0.0100 ETH txBlock=3
-[RELEASE↑] 19:18:44 nonce=0 → 0xf39F... amount=0.0100 ETH latency=312ms txBlock=4
-[ 統計 ] 鎖定:1 釋放:1 待處理:0 TPS:0.980 執行:5s
-```
-
-每 10 秒自動印一次 LockBridge / ReleaseBridge 餘額快照。按 `Ctrl+C` 停止並顯示總統計。
-
-## 查看服務狀態
-
-```bash
-bash scripts/status.sh
-```
-
-顯示 Chain A、Chain B、Oracle、合約地址與 ReleaseBridge 餘額，每項以 `[UP]` / `[DOWN]` 標示。
+---
 
 ## 停止服務
 
@@ -130,35 +158,51 @@ pkill -f "hardhat node" 2>/dev/null || true
 fuser -k 3000/tcp 2>/dev/null || true
 ```
 
+---
+
 ## 目錄結構
 
 ```
 crosschain-project/
 ├── contracts/
-│   ├── ChainA/LockBridge.sol       # 鎖定合約
-│   └── ChainB/ReleaseBridge.sol    # 釋放合約
+│   ├── ChainA/
+│   │   ├── LockBridge.sol        # 鎖定合約（A→B 鎖定端 / 可部署到 B 作 B→A 鎖定端）
+│   │   └── Migrations.sol
+│   └── ChainB/
+│       ├── ReleaseBridge.sol     # 釋放合約（可部署到任意鏈）
+│       └── Migrations.sol
 ├── oracle/
-│   ├── oracle.js                   # Oracle 主程式
-│   ├── lockQueue.js                # FIFO 序列化佇列
-│   └── .env                        # 鏈 URL 設定
+│   ├── oracle.js                 # 雙向 Oracle（監聽 A→B 與 B→A 兩條事件流）
+│   ├── lockQueue.js              # FIFO 序列化佇列
+│   └── .env                     # 鏈 URL 設定（可選）
 ├── ui/
-│   ├── index.html                  # 使用者介面
-│   ├── app.js                      # 前端邏輯
-│   └── server.js                   # Express 伺服器
+│   ├── index.html                # 使用者介面（支援 A↔B 方向切換）
+│   ├── app.js                    # 前端邏輯
+│   └── server.js                 # Express 伺服器 + RPC 代理
 ├── scripts/
-│   ├── deploy.js                   # Hardhat 部署腳本（兩條鏈）
-│   ├── start-chains.sh             # 啟動鏈 + 部署 + Oracle
-│   ├── start-ui.sh                 # 啟動 UI
-│   ├── status.sh                   # 查看所有服務狀態
-│   ├── check-env.sh                # 環境依賴檢測與安裝
-│   ├── monitor.sh                  # 即時監控（入口腳本）
-│   ├── monitor.js                  # 即時監控（訂閱事件 + 統計）
-│   └── auto-stress-test.sh         # 壓力測試
+│   ├── deploy.js                 # 部署四個合約（每鏈 Lock + Release）
+│   ├── start-chains.sh           # 啟動鏈 + 部署 + Oracle
+│   ├── start-ui.sh               # 啟動 UI
+│   ├── auto-stress-test.sh       # 壓力測試入口（支援 TOD 模式）
+│   ├── status.sh                 # 查看所有服務狀態
+│   └── monitor.sh                # 即時監控交易流程
 ├── stress-test/
-│   ├── sender.js                   # 併發交易發送器
-│   └── report-generator.js         # Excel 報表產生器
+│   ├── sender.js                 # 併發交易發送器（一般模式 + TOD 分析模式）
+│   └── report-generator.js       # Excel 報表產生器
 ├── hardhat.config.js
 ├── package.json
-├── logs/                           # 執行期間 log
-└── reports/                        # 產出的 Excel 報表
+├── logs/                         # 執行期間 log（chainA/B/oracle/deploy）
+└── reports/                      # 產出的 Excel 報表
 ```
+
+---
+
+## 已知問題與解法
+
+| 問題 | 解法 |
+|------|------|
+| Truffle + Node.js v24 不相容，migrate 靜默跳過 | 改用 `scripts/deploy.js`（Hardhat + ethers.js）部署 |
+| Hardhat automine 下無法觀察 TOD | 使用 `hardhat_setAutomine(false)` + `hardhat_mine` 手動控制出塊 |
+| Web3 v4 事件訂閱需 `await` | `await lockBridge.events.EventName()` 才能拿到可 `.on()` 的訂閱物件 |
+| 瀏覽器直連 Hardhat 被 CORS 擋 | Express 伺服器在 port 3000 代理所有 RPC 請求 |
+| p-limit v4+ 為 ESM only | 使用 p-limit v3.x（CommonJS 相容） |

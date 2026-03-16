@@ -4,15 +4,15 @@ const LockQueue = require("./lockQueue");
 const fs = require("fs");
 const path = require("path");
 
-const CHAIN_A_URL = process.env.CHAIN_A_URL || "http://127.0.0.1:8545";
-const CHAIN_B_URL = process.env.CHAIN_B_URL || "http://127.0.0.1:8546";
-
+const CHAIN_A_URL    = process.env.CHAIN_A_URL || "http://127.0.0.1:8545";
+const CHAIN_B_URL    = process.env.CHAIN_B_URL || "http://127.0.0.1:8546";
 const WS_CHAIN_A_URL = CHAIN_A_URL.replace("http://", "ws://").replace("https://", "wss://");
+const WS_CHAIN_B_URL = CHAIN_B_URL.replace("http://", "ws://").replace("https://", "wss://");
 
+// 兩條鏈各自用 WebSocket（可同時訂閱事件和發送交易）
 const webA = new Web3(new Web3.providers.WebsocketProvider(WS_CHAIN_A_URL));
-const webB = new Web3(CHAIN_B_URL);
+const webB = new Web3(new Web3.providers.WebsocketProvider(WS_CHAIN_B_URL));
 
-// 讀取 Truffle 建置後的 ABI & 合約地址
 function loadContract(buildPath, web3Instance) {
   const artifact = JSON.parse(fs.readFileSync(buildPath, "utf8"));
   const networkIds = Object.keys(artifact.networks);
@@ -21,59 +21,106 @@ function loadContract(buildPath, web3Instance) {
   return new web3Instance.eth.Contract(artifact.abi, address);
 }
 
-let lockBridge, releaseBridge, oracleAccount;
-const lockQueue = new LockQueue();
+// A→B 方向
+let lockBridgeA, releaseBridgeB;
+// B→A 方向
+let lockBridgeB, releaseBridgeA;
+
+let oracleAccountA, oracleAccountB;
+
+// 兩個獨立序列化佇列，各自不阻塞對方
+const queueAtoB = new LockQueue();
+const queueBtoA = new LockQueue();
 
 async function init() {
-  console.log("[Oracle] Initializing...");
+  console.log("[Oracle] Initializing bidirectional oracle...");
 
-  lockBridge    = loadContract(path.join(__dirname, "../build/chainA/LockBridge.json"), webA);
-  releaseBridge = loadContract(path.join(__dirname, "../build/chainB/ReleaseBridge.json"), webB);
+  // 載入四個合約
+  lockBridgeA    = loadContract(path.join(__dirname, "../build/chainA/LockBridge.json"),    webA);
+  releaseBridgeA = loadContract(path.join(__dirname, "../build/chainA/ReleaseBridge.json"), webA);
+  lockBridgeB    = loadContract(path.join(__dirname, "../build/chainB/LockBridge.json"),    webB);
+  releaseBridgeB = loadContract(path.join(__dirname, "../build/chainB/ReleaseBridge.json"), webB);
 
+  const accountsA = await webA.eth.getAccounts();
   const accountsB = await webB.eth.getAccounts();
-  oracleAccount = accountsB[0];
-  console.log(`[Oracle] Oracle account: ${oracleAccount}`);
+  oracleAccountA = accountsA[0];
+  oracleAccountB = accountsB[0];
+  console.log(`[Oracle] Oracle A: ${oracleAccountA}`);
+  console.log(`[Oracle] Oracle B: ${oracleAccountB}`);
 
-  // 訂閱 Chain A 的 CrossChainRequest 事件（Web3 v4 需 await）
-  const subscription = await lockBridge.events.CrossChainRequest({ fromBlock: "latest" });
-  subscription.on("data", (event) => {
+  // 訂閱 Chain A CrossChainRequest → 在 Chain B 釋放（A→B）
+  const subA = await lockBridgeA.events.CrossChainRequest({ fromBlock: "latest" });
+  subA.on("data", (event) => {
     const { requestId, sender, amount, nonce, targetAddress } = event.returnValues;
-    console.log(`[Oracle] Received CrossChainRequest | nonce=${nonce} requestId=${requestId.slice(0, 10)}...`);
-
-    // 放入序列化佇列
-    lockQueue.enqueue(() =>
-      processRelease(requestId, targetAddress, amount, nonce)
-    ).catch(err => console.error("[Oracle] Queue error:", err.message));
+    console.log(`[Oracle A→B] CrossChainRequest | nonce=${nonce} requestId=${requestId.slice(0, 10)}...`);
+    queueAtoB.enqueue(() =>
+      processReleaseOnB(requestId, targetAddress, amount, nonce)
+    ).catch(err => console.error("[Oracle A→B] Queue error:", err.message));
   });
-  subscription.on("error", (err) => console.error("[Oracle] Event error:", err.message));
+  subA.on("error", (err) => console.error("[Oracle A→B] Event error:", err.message));
 
-  console.log("[Oracle] Listening for CrossChainRequest events on Chain A...");
+  // 訂閱 Chain B CrossChainRequest → 在 Chain A 釋放（B→A）
+  const subB = await lockBridgeB.events.CrossChainRequest({ fromBlock: "latest" });
+  subB.on("data", (event) => {
+    const { requestId, sender, amount, nonce, targetAddress } = event.returnValues;
+    console.log(`[Oracle B→A] CrossChainRequest | nonce=${nonce} requestId=${requestId.slice(0, 10)}...`);
+    queueBtoA.enqueue(() =>
+      processReleaseOnA(requestId, targetAddress, amount, nonce)
+    ).catch(err => console.error("[Oracle B→A] Queue error:", err.message));
+  });
+  subB.on("error", (err) => console.error("[Oracle B→A] Event error:", err.message));
+
+  console.log("[Oracle] Listening on both chains...");
   console.log(`[Oracle] Chain A WS: ${WS_CHAIN_A_URL}`);
-  console.log(`[Oracle] Chain B RPC: ${CHAIN_B_URL}`);
+  console.log(`[Oracle] Chain B WS: ${WS_CHAIN_B_URL}`);
 }
 
-async function processRelease(requestId, recipient, amount, nonce) {
-  console.log(`[Oracle] Processing release | nonce=${nonce} to=${recipient} amount=${amount}`);
+// A→B：在 Chain B 釋放，回呼確認 Chain A LockBridge
+async function processReleaseOnB(requestId, recipient, amount, nonce) {
+  console.log(`[Oracle A→B] Releasing on Chain B | nonce=${nonce} to=${recipient} amount=${amount}`);
   try {
-    const gas = await releaseBridge.methods
+    const gas = await releaseBridgeB.methods
       .release(requestId, recipient, amount, nonce)
-      .estimateGas({ from: oracleAccount });
+      .estimateGas({ from: oracleAccountB });
 
-    const tx = await releaseBridge.methods
+    const tx = await releaseBridgeB.methods
       .release(requestId, recipient, amount, nonce)
-      .send({ from: oracleAccount, gas: Math.ceil(Number(gas) * 1.2) });
+      .send({ from: oracleAccountB, gas: Math.ceil(Number(gas) * 1.2) });
 
-    console.log(`[Oracle] Released | txHash=${tx.transactionHash} nonce=${nonce}`);
+    console.log(`[Oracle A→B] Released | txHash=${tx.transactionHash} nonce=${nonce}`);
 
-    // 回呼 Chain A 確認
-    const accountsA = await webA.eth.getAccounts();
-    await lockBridge.methods
+    await lockBridgeA.methods
       .confirmRelease(requestId)
-      .send({ from: accountsA[0], gas: 100000 });
+      .send({ from: oracleAccountA, gas: 100000 });
 
     return tx;
   } catch (err) {
-    console.error(`[Oracle] Release failed | nonce=${nonce}:`, err.message);
+    console.error(`[Oracle A→B] Release failed | nonce=${nonce}:`, err.message);
+    throw err;
+  }
+}
+
+// B→A：在 Chain A 釋放，回呼確認 Chain B LockBridge
+async function processReleaseOnA(requestId, recipient, amount, nonce) {
+  console.log(`[Oracle B→A] Releasing on Chain A | nonce=${nonce} to=${recipient} amount=${amount}`);
+  try {
+    const gas = await releaseBridgeA.methods
+      .release(requestId, recipient, amount, nonce)
+      .estimateGas({ from: oracleAccountA });
+
+    const tx = await releaseBridgeA.methods
+      .release(requestId, recipient, amount, nonce)
+      .send({ from: oracleAccountA, gas: Math.ceil(Number(gas) * 1.2) });
+
+    console.log(`[Oracle B→A] Released | txHash=${tx.transactionHash} nonce=${nonce}`);
+
+    await lockBridgeB.methods
+      .confirmRelease(requestId)
+      .send({ from: oracleAccountB, gas: 100000 });
+
+    return tx;
+  } catch (err) {
+    console.error(`[Oracle B→A] Release failed | nonce=${nonce}:`, err.message);
     throw err;
   }
 }

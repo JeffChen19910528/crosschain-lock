@@ -38,9 +38,34 @@
     .info-row .label { color: #64748b; }
     .info-row .value { font-family: monospace; color: #a5f3fc; word-break: break-all; max-width: 240px; text-align: right; }
     .info-row .balance { color: #34d399; font-weight: 600; }
+    .info-row .balance-release { color: #fb923c; font-weight: 600; }
+
+    .divider { border: none; border-top: 1px solid #334155; margin: 10px 0; }
 
     .form-card { background: #1e293b; border: 1px solid #334155; border-radius: 12px; padding: 24px; margin-bottom: 28px; }
     .form-card h2 { font-size: 1rem; font-weight: 600; color: #94a3b8; margin-bottom: 18px; text-transform: uppercase; letter-spacing: 0.05em; }
+
+    /* 方向切換 */
+    .direction-row {
+      display: flex; align-items: center; gap: 12px; margin-bottom: 20px;
+      padding: 14px 16px; background: #0f172a; border-radius: 8px; border: 1px solid #334155;
+    }
+    .direction-label { font-size: 0.85rem; color: #64748b; white-space: nowrap; }
+    .dir-btn {
+      padding: 8px 20px; border: 2px solid transparent; border-radius: 6px;
+      font-size: 0.88rem; font-weight: 600; cursor: pointer; transition: all 0.2s;
+      background: #1e293b; color: #94a3b8;
+    }
+    .dir-btn.active-a { background: #1d4ed8; color: #bfdbfe; border-color: #3b82f6; }
+    .dir-btn.active-b { background: #6d28d9; color: #ddd6fe; border-color: #a78bfa; }
+    .dir-arrow {
+      font-size: 1.2rem; color: #475569;
+    }
+    .dir-chain-label {
+      font-size: 0.9rem; font-weight: 700;
+    }
+    .dir-chain-a { color: #60a5fa; }
+    .dir-chain-b { color: #a78bfa; }
 
     .form-row { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-bottom: 16px; }
     label { display: block; font-size: 0.82rem; color: #94a3b8; margin-bottom: 6px; }
@@ -92,6 +117,9 @@
     .pill-released { background: #3b0764; color: #d8b4fe; }
     .pill-failed   { background: #450a0a; color: #fca5a5; }
 
+    .dir-pill-atob { background: #1d4ed8; color: #bfdbfe; padding: 2px 8px; border-radius: 99px; font-size: 0.72rem; font-weight: 600; }
+    .dir-pill-btoa { background: #6d28d9; color: #ddd6fe; padding: 2px 8px; border-radius: 99px; font-size: 0.72rem; font-weight: 600; }
+
     .hash { font-family: monospace; color: #a5f3fc; }
     .empty-state { text-align: center; padding: 40px; color: #475569; }
     .refresh-btn { float: right; padding: 6px 14px; font-size: 0.8rem; }
@@ -101,7 +129,7 @@
   <header>
     <div>
       <h1>⛓ Cross-Chain Lab</h1>
-      <div class="subtitle">跨鏈交易測試實驗環境 — Chain A (8545) ↔ Chain B (8546)</div>
+      <div class="subtitle">雙向跨鏈交易測試實驗環境 — Chain A (8545) ↔ Chain B (8546)</div>
     </div>
   </header>
 
@@ -109,30 +137,50 @@
     <!-- 合約資訊 -->
     <div class="grid">
       <div class="card">
-        <h2>Chain A <span class="badge badge-a">port 8545 · chainId 31337</span></h2>
-        <div class="info-row"><span class="label">合約地址</span><span class="value" id="addrA">載入中...</span></div>
-        <div class="info-row"><span class="label">橋接鎖定餘額</span><span class="value balance" id="balA">—</span></div>
-        <div class="info-row"><span class="label">已處理 Nonce</span><span class="value" id="nonceA">—</span></div>
+        <h2>Chain A <span class="badge badge-a">port 8545</span></h2>
+        <div class="info-row"><span class="label">合約地址 (LockBridge)</span><span class="value" id="addrLockA">載入中...</span></div>
+        <div class="info-row"><span class="label">LockBridge 鎖定餘額</span><span class="value balance" id="balLockA">—</span></div>
+        <div class="info-row"><span class="label">LockBridge Nonce</span><span class="value" id="nonceA">—</span></div>
+        <hr class="divider" />
+        <div class="info-row"><span class="label">合約地址 (ReleaseBridge)</span><span class="value" id="addrReleaseA">載入中...</span></div>
+        <div class="info-row"><span class="label">ReleaseBridge 可用餘額</span><span class="value balance-release" id="balReleaseA">—</span></div>
+        <hr class="divider" />
         <div class="info-row"><span class="label">帳號餘額 (account[0])</span><span class="value balance" id="accBalA">—</span></div>
       </div>
       <div class="card">
-        <h2>Chain B <span class="badge badge-b">port 8546 · chainId 31337</span></h2>
-        <div class="info-row"><span class="label">合約地址</span><span class="value" id="addrB">載入中...</span></div>
-        <div class="info-row"><span class="label">橋接可用餘額</span><span class="value balance" id="balB">—</span></div>
+        <h2>Chain B <span class="badge badge-b">port 8546</span></h2>
+        <div class="info-row"><span class="label">合約地址 (ReleaseBridge)</span><span class="value" id="addrReleaseB">載入中...</span></div>
+        <div class="info-row"><span class="label">ReleaseBridge 可用餘額</span><span class="value balance-release" id="balReleaseB">—</span></div>
+        <hr class="divider" />
+        <div class="info-row"><span class="label">合約地址 (LockBridge)</span><span class="value" id="addrLockB">載入中...</span></div>
+        <div class="info-row"><span class="label">LockBridge 鎖定餘額</span><span class="value balance" id="balLockB">—</span></div>
+        <div class="info-row"><span class="label">LockBridge Nonce</span><span class="value" id="nonceB">—</span></div>
+        <hr class="divider" />
         <div class="info-row"><span class="label">帳號餘額 (account[0])</span><span class="value balance" id="accBalB">—</span></div>
       </div>
     </div>
 
-    <!-- 發送交易表單 -->
+    <!-- 發送跨鏈交易表單 -->
     <div class="form-card">
       <h2>發送跨鏈交易</h2>
+
+      <!-- 方向切換 -->
+      <div class="direction-row">
+        <span class="direction-label">交易方向：</span>
+        <span class="dir-chain-label dir-chain-a">Chain A</span>
+        <span class="dir-arrow">→</span>
+        <span class="dir-chain-label dir-chain-b">Chain B</span>
+        <button class="dir-btn active-a" id="dirBtnAtoB" onclick="setDirection('AtoB')">A → B</button>
+        <button class="dir-btn" id="dirBtnBtoA" onclick="setDirection('BtoA')">B → A</button>
+      </div>
+
       <div class="form-row">
         <div>
-          <label>Chain A 發送帳號</label>
+          <label id="labelSender">發送帳號 (Chain A)</label>
           <select id="senderSelect"></select>
         </div>
         <div>
-          <label>Chain B 目標地址</label>
+          <label id="labelTarget">目標地址 (Chain B)</label>
           <select id="targetSelect"></select>
         </div>
       </div>
@@ -162,17 +210,18 @@
           <thead>
             <tr>
               <th>#</th>
+              <th>方向</th>
               <th>Nonce</th>
               <th>狀態</th>
               <th>發送地址</th>
               <th>目標地址</th>
               <th>金額 (ETH)</th>
-              <th>Chain A TxHash</th>
+              <th>TxHash</th>
               <th>時間</th>
             </tr>
           </thead>
           <tbody id="txTableBody">
-            <tr><td colspan="8" class="empty-state">尚無交易記錄</td></tr>
+            <tr><td colspan="9" class="empty-state">尚無交易記錄</td></tr>
           </tbody>
         </table>
       </div>

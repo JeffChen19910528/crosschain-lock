@@ -1,7 +1,10 @@
 /**
- * deploy.js — 使用 Hardhat + ethers.js 部署兩條鏈的合約
+ * deploy.js — 使用 Hardhat + ethers.js 部署兩條鏈的合約（雙向橋接）
  * 用法：node scripts/deploy.js
- * 產出：build/chainA/LockBridge.json, build/chainB/ReleaseBridge.json
+ *
+ * 部署結果：
+ *   Chain A: LockBridge (A→B 鎖定) + ReleaseBridge (B→A 釋放)
+ *   Chain B: ReleaseBridge (A→B 釋放) + LockBridge (B→A 鎖定)
  */
 const { ethers } = require("hardhat");
 const fs   = require("fs");
@@ -22,13 +25,12 @@ function buildArtifact(contractName, abi, bytecode, networkId, address, txHash) 
   };
 }
 
-async function deployTo(rpcUrl, networkId, contractName, constructorArgs = []) {
+async function deployTo(rpcUrl, networkId, contractName, artifactDir, constructorArgs = []) {
   console.log(`\n[Deploy] ${contractName} → ${rpcUrl} (networkId ${networkId})`);
 
-  // 動態載入 artifact
   const artifactPath = path.join(
     __dirname, "../artifacts/contracts",
-    contractName === "LockBridge"    ? "ChainA" : "ChainB",
+    artifactDir,
     `${contractName}.sol`,
     `${contractName}.json`
   );
@@ -37,7 +39,7 @@ async function deployTo(rpcUrl, networkId, contractName, constructorArgs = []) {
   const provider = new ethers.JsonRpcProvider(rpcUrl);
   const signer   = await provider.getSigner();
 
-  const factory = new ethers.ContractFactory(artifact.abi, artifact.bytecode, signer);
+  const factory  = new ethers.ContractFactory(artifact.abi, artifact.bytecode, signer);
   const contract = await factory.deploy(...constructorArgs);
   await contract.waitForDeployment();
 
@@ -49,71 +51,83 @@ async function deployTo(rpcUrl, networkId, contractName, constructorArgs = []) {
   return { address, txHash, abi: artifact.abi, bytecode: artifact.bytecode };
 }
 
+async function fundReleaseBridge(rpcUrl, address, amountEth) {
+  const provider = new ethers.JsonRpcProvider(rpcUrl);
+  const signer   = await provider.getSigner();
+  const tx = await signer.sendTransaction({
+    to: address,
+    value: ethers.parseEther(amountEth),
+  });
+  await tx.wait();
+  const bal = await provider.getBalance(address);
+  console.log(`[Deploy] ReleaseBridge balance: ${ethers.formatEther(bal)} ETH`);
+}
+
 async function main() {
-  const CHAIN_A_URL  = "http://127.0.0.1:8545";
-  const CHAIN_B_URL  = "http://127.0.0.1:8546";
-  const BUILD_A      = path.join(__dirname, "../build/chainA");
-  const BUILD_B      = path.join(__dirname, "../build/chainB");
+  const CHAIN_A_URL = "http://127.0.0.1:8545";
+  const CHAIN_B_URL = "http://127.0.0.1:8546";
+  const BUILD_A     = path.join(__dirname, "../build/chainA");
+  const BUILD_B     = path.join(__dirname, "../build/chainB");
 
   fs.mkdirSync(BUILD_A, { recursive: true });
   fs.mkdirSync(BUILD_B, { recursive: true });
 
-  // 先取得兩條鏈的 networkId
-  const provA = new ethers.JsonRpcProvider(CHAIN_A_URL);
-  const provB = new ethers.JsonRpcProvider(CHAIN_B_URL);
-  const netA  = await provA.getNetwork();
-  const netB  = await provB.getNetwork();
-  const netIdA = netA.chainId.toString();
-  const netIdB = netB.chainId.toString();
+  const provA  = new ethers.JsonRpcProvider(CHAIN_A_URL);
+  const provB  = new ethers.JsonRpcProvider(CHAIN_B_URL);
+  const netIdA = (await provA.getNetwork()).chainId.toString();
+  const netIdB = (await provB.getNetwork()).chainId.toString();
   console.log(`[Deploy] Chain A networkId: ${netIdA}`);
   console.log(`[Deploy] Chain B networkId: ${netIdB}`);
 
-  // 取得 Chain B 的第一個帳號作為 oracle 地址
-  const signerB  = await provB.getSigner();
-  const oracleAddr = await signerB.getAddress();
-  console.log(`[Deploy] Oracle address (Chain B account[0]): ${oracleAddr}`);
+  // Oracle 帳號：各鏈的 account[0]
+  const oracleAddrA = await (await provA.getSigner()).getAddress();
+  const oracleAddrB = await (await provB.getSigner()).getAddress();
+  console.log(`[Deploy] Oracle Chain A: ${oracleAddrA}`);
+  console.log(`[Deploy] Oracle Chain B: ${oracleAddrB}`);
 
-  // ---- 部署 LockBridge 到 Chain A ----
-  const lockResult = await deployTo(CHAIN_A_URL, netIdA, "LockBridge");
-  const lockArtifact = buildArtifact(
-    "LockBridge", lockResult.abi, lockResult.bytecode,
-    netIdA, lockResult.address, lockResult.txHash
-  );
+  // ── Chain A ──────────────────────────────────────────────────
+  // LockBridge on A (A→B 方向：鎖定端)
+  const lockA = await deployTo(CHAIN_A_URL, netIdA, "LockBridge", "ChainA");
   fs.writeFileSync(
     path.join(BUILD_A, "LockBridge.json"),
-    JSON.stringify(lockArtifact, null, 2)
+    JSON.stringify(buildArtifact("LockBridge", lockA.abi, lockA.bytecode, netIdA, lockA.address, lockA.txHash), null, 2)
   );
-  console.log(`[Deploy] LockBridge artifact saved.`);
 
-  // ---- 部署 ReleaseBridge 到 Chain B ----
-  const releaseResult = await deployTo(CHAIN_B_URL, netIdB, "ReleaseBridge", [oracleAddr]);
-  const releaseArtifact = buildArtifact(
-    "ReleaseBridge", releaseResult.abi, releaseResult.bytecode,
-    netIdB, releaseResult.address, releaseResult.txHash
+  // ReleaseBridge on A (B→A 方向：釋放端)，oracle = Chain A account[0]
+  const releaseA = await deployTo(CHAIN_A_URL, netIdA, "ReleaseBridge", "ChainB", [oracleAddrA]);
+  fs.writeFileSync(
+    path.join(BUILD_A, "ReleaseBridge.json"),
+    JSON.stringify(buildArtifact("ReleaseBridge", releaseA.abi, releaseA.bytecode, netIdA, releaseA.address, releaseA.txHash), null, 2)
   );
+
+  // ── Chain B ──────────────────────────────────────────────────
+  // ReleaseBridge on B (A→B 方向：釋放端)，oracle = Chain B account[0]
+  const releaseB = await deployTo(CHAIN_B_URL, netIdB, "ReleaseBridge", "ChainB", [oracleAddrB]);
   fs.writeFileSync(
     path.join(BUILD_B, "ReleaseBridge.json"),
-    JSON.stringify(releaseArtifact, null, 2)
+    JSON.stringify(buildArtifact("ReleaseBridge", releaseB.abi, releaseB.bytecode, netIdB, releaseB.address, releaseB.txHash), null, 2)
   );
-  console.log(`[Deploy] ReleaseBridge artifact saved.`);
 
-  // ---- 預存 100 ETH 到 ReleaseBridge ----
-  console.log(`\n[Deploy] Funding ReleaseBridge with 100 ETH...`);
-  const releaseBridge = new ethers.Contract(
-    releaseResult.address, releaseResult.abi, signerB
+  // LockBridge on B (B→A 方向：鎖定端)
+  const lockB = await deployTo(CHAIN_B_URL, netIdB, "LockBridge", "ChainA");
+  fs.writeFileSync(
+    path.join(BUILD_B, "LockBridge.json"),
+    JSON.stringify(buildArtifact("LockBridge", lockB.abi, lockB.bytecode, netIdB, lockB.address, lockB.txHash), null, 2)
   );
-  const fundTx = await signerB.sendTransaction({
-    to: releaseResult.address,
-    value: ethers.parseEther("100"),
-  });
-  await fundTx.wait();
-  const bal = await provB.getBalance(releaseResult.address);
-  console.log(`[Deploy] ReleaseBridge balance: ${ethers.formatEther(bal)} ETH`);
+
+  // ── 預存橋接資金 ─────────────────────────────────────────────
+  console.log(`\n[Deploy] Funding ReleaseBridge on Chain B with 100 ETH...`);
+  await fundReleaseBridge(CHAIN_B_URL, releaseB.address, "100");
+
+  console.log(`\n[Deploy] Funding ReleaseBridge on Chain A with 100 ETH...`);
+  await fundReleaseBridge(CHAIN_A_URL, releaseA.address, "100");
 
   console.log("\n==========================================");
-  console.log(" Deployment Complete!");
-  console.log(` LockBridge   (Chain A): ${lockResult.address}`);
-  console.log(` ReleaseBridge (Chain B): ${releaseResult.address}`);
+  console.log(" Deployment Complete! (Bidirectional)");
+  console.log(` LockBridge    (Chain A): ${lockA.address}   ← A→B 鎖定`);
+  console.log(` ReleaseBridge (Chain A): ${releaseA.address}   ← B→A 釋放`);
+  console.log(` ReleaseBridge (Chain B): ${releaseB.address}   ← A→B 釋放`);
+  console.log(` LockBridge    (Chain B): ${lockB.address}   ← B→A 鎖定`);
   console.log("==========================================\n");
 }
 

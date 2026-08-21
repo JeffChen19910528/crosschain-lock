@@ -71,30 +71,9 @@ else
   sudo apt-get install -y npm
 fi
 
-# ---- 5. Truffle (global) ----
+# ---- 5. lsof / netstat (用於 port 檢測) ----
 echo ""
-echo "[Step 5] Checking Truffle..."
-if command -v truffle &>/dev/null; then
-  echo "[OK]  truffle $(truffle version 2>/dev/null | head -1)"
-else
-  echo "[INSTALL] truffle (global)"
-  sudo npm install -g truffle
-  echo "[OK]  truffle installed"
-fi
-
-# ---- 6. jq (用於解析 JSON artifact) ----
-echo ""
-echo "[Step 6] Checking jq..."
-if command -v jq &>/dev/null; then
-  echo "[OK]  jq $(jq --version)"
-else
-  echo "[INSTALL] jq"
-  sudo apt-get install -y jq
-fi
-
-# ---- 7. lsof / netstat (用於 port 檢測) ----
-echo ""
-echo "[Step 7] Checking network tools..."
+echo "[Step 5] Checking network tools..."
 if ! command -v lsof &>/dev/null; then
   echo "[INSTALL] lsof"
   sudo apt-get install -y lsof
@@ -106,22 +85,20 @@ if ! command -v ss &>/dev/null; then
   sudo apt-get install -y iproute2
 fi
 
-# ---- 8. npm 本地依賴 ----
+# ---- 6. npm 本地依賴 ----
+# 套件清單直接讀 package.json，避免與 dependencies 各自維護一份而漂移
 echo ""
-echo "[Step 8] Checking/installing npm local packages..."
+echo "[Step 6] Checking/installing npm local packages..."
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
-PACKAGES=(
-  "hardhat"
-  "web3"
-  "express"
-  "ws"
-  "dotenv"
-  "axios"
-  "exceljs"
-  "dayjs"
-  "p-limit"
-)
+PACKAGES=($(node -e "
+const pkg = require('./package.json');
+console.log(Object.keys(pkg.dependencies || {}).join(' '));
+"))
+DEV_PACKAGES=($(node -e "
+const pkg = require('./package.json');
+console.log(Object.keys(pkg.devDependencies || {}).join(' '));
+"))
 
 for pkg in "${PACKAGES[@]}"; do
   if node -e "require('$pkg')" 2>/dev/null; then
@@ -132,21 +109,21 @@ for pkg in "${PACKAGES[@]}"; do
   fi
 done
 
-# hardhat-toolbox 需要額外 devDependency
-if ! node -e "require('@nomicfoundation/hardhat-toolbox')" 2>/dev/null; then
-  echo "[INSTALL] npm:@nomicfoundation/hardhat-toolbox"
-  npm install --save-dev @nomicfoundation/hardhat-toolbox
-else
-  echo "[OK]  npm:@nomicfoundation/hardhat-toolbox"
-fi
+for pkg in "${DEV_PACKAGES[@]}"; do
+  if node -e "require('$pkg')" 2>/dev/null; then
+    echo "[OK]  npm:$pkg"
+  else
+    echo "[INSTALL] npm:$pkg"
+    npm install --save-dev "$pkg"
+  fi
+done
 
-# ---- 9. 最終報告 ----
+# ---- 7. 最終報告 ----
 echo ""
 echo "=========================================="
 echo " Environment Check Complete"
 echo " Node.js : $(node --version)"
 echo " npm     : $(npm --version)"
-echo " truffle : $(truffle version 2>/dev/null | head -1 | awk '{print $2}')"
 echo "=========================================="
 echo " All dependencies satisfied."
 echo "=========================================="

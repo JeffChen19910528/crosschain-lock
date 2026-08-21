@@ -1,6 +1,7 @@
 #!/bin/bash
 set -e
 PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+source "$PROJECT_ROOT/scripts/lib/env.sh"
 cd "$PROJECT_ROOT"
 
 DURATION=${1:-600}      # 預設 10 分鐘 (600 秒)
@@ -30,10 +31,8 @@ echo "=========================================="
 
 # ---- 檢查鏈狀態，掛掉則自動重啟 ----
 CHAIN_DOWN=false
-for PORT in 8545 8546; do
-  if ! curl -sf -X POST "http://127.0.0.1:$PORT" \
-      -H "Content-Type: application/json" \
-      -d '{"jsonrpc":"2.0","method":"eth_blockNumber","params":[],"id":1}' > /dev/null 2>&1; then
+for PORT in $CHAIN_A_PORT $CHAIN_B_PORT; do
+  if ! rpc_alive "http://127.0.0.1:$PORT"; then
     echo "[Warning] Chain on port $PORT is down."
     CHAIN_DOWN=true
   fi

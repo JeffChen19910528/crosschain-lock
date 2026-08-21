@@ -4,11 +4,12 @@
  * 顯示每筆交易的完整生命週期與即時統計
  */
 const { Web3 } = require("web3");
-const fs   = require("fs");
 const path = require("path");
+const { readArtifact, getDeployedAddress } = require("./lib/artifacts");
+const { CHAIN_A, CHAIN_B, MONITOR } = require("../config/network");
 
-const CHAIN_A_WS  = "ws://127.0.0.1:8545";
-const CHAIN_B_URL = "http://127.0.0.1:8546";
+const CHAIN_A_WS  = CHAIN_A.wsUrl;
+const CHAIN_B_URL = CHAIN_B.httpUrl;
 
 // ANSI 顏色
 const C = {
@@ -51,7 +52,7 @@ function printHeader() {
   console.log(`${C.bold}${C.cyan}╔═══════════════════════════════════════════════════════════╗${C.reset}`);
   console.log(`${C.bold}${C.cyan}║       Cross-Chain Lab — 即時監控 Monitor                  ║${C.reset}`);
   console.log(`${C.bold}${C.cyan}╚═══════════════════════════════════════════════════════════╝${C.reset}`);
-  console.log(`${C.dim}  Chain A ws://127.0.0.1:8545  ←→  Chain B http://127.0.0.1:8546${C.reset}`);
+  console.log(`${C.dim}  Chain A ${CHAIN_A_WS}  ←→  Chain B ${CHAIN_B_URL}${C.reset}`);
   console.log(`${C.dim}  按 Ctrl+C 停止監控${C.reset}\n`);
 }
 
@@ -74,12 +75,10 @@ async function main() {
   printHeader();
 
   // 載入 ABI
-  const artA = JSON.parse(fs.readFileSync(path.join(__dirname, "../build/chainA/LockBridge.json")));
-  const artB = JSON.parse(fs.readFileSync(path.join(__dirname, "../build/chainB/ReleaseBridge.json")));
-  const netA = Object.keys(artA.networks).pop();
-  const netB = Object.keys(artB.networks).pop();
-  const addrA = artA.networks[netA].address;
-  const addrB = artB.networks[netB].address;
+  const artA = readArtifact(path.join(CHAIN_A.buildDir, "LockBridge.json"));
+  const artB = readArtifact(path.join(CHAIN_B.buildDir, "ReleaseBridge.json"));
+  const addrA = getDeployedAddress(artA);
+  const addrB = getDeployedAddress(artB);
 
   console.log(`${C.blue}[合約]${C.reset} LockBridge    (A): ${C.cyan}${addrA}${C.reset}`);
   console.log(`${C.blue}[合約]${C.reset} ReleaseBridge (B): ${C.cyan}${addrB}${C.reset}\n`);
@@ -160,7 +159,7 @@ async function main() {
       );
       printStats();
     } catch (_) {}
-  }, 10000);
+  }, MONITOR.BALANCE_SNAPSHOT_INTERVAL_MS);
 
   // 保持執行
   process.on("SIGINT", () => {

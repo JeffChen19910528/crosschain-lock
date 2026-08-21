@@ -9,6 +9,7 @@
 const { ethers } = require("hardhat");
 const fs   = require("fs");
 const path = require("path");
+const { CHAIN_A, CHAIN_B, CONTRACT } = require("../config/network");
 
 // Truffle-compatible artifact 格式
 function buildArtifact(contractName, abi, bytecode, networkId, address, txHash) {
@@ -64,10 +65,10 @@ async function fundReleaseBridge(rpcUrl, address, amountEth) {
 }
 
 async function main() {
-  const CHAIN_A_URL = "http://127.0.0.1:8545";
-  const CHAIN_B_URL = "http://127.0.0.1:8546";
-  const BUILD_A     = path.join(__dirname, "../build/chainA");
-  const BUILD_B     = path.join(__dirname, "../build/chainB");
+  const CHAIN_A_URL = CHAIN_A.httpUrl;
+  const CHAIN_B_URL = CHAIN_B.httpUrl;
+  const BUILD_A     = CHAIN_A.buildDir;
+  const BUILD_B     = CHAIN_B.buildDir;
 
   fs.mkdirSync(BUILD_A, { recursive: true });
   fs.mkdirSync(BUILD_B, { recursive: true });
@@ -116,11 +117,11 @@ async function main() {
   );
 
   // ── 預存橋接資金 ─────────────────────────────────────────────
-  console.log(`\n[Deploy] Funding ReleaseBridge on Chain B with 100 ETH...`);
-  await fundReleaseBridge(CHAIN_B_URL, releaseB.address, "100");
+  console.log(`\n[Deploy] Funding ReleaseBridge on Chain B with ${CONTRACT.BRIDGE_FUNDING_ETH} ETH...`);
+  await fundReleaseBridge(CHAIN_B_URL, releaseB.address, CONTRACT.BRIDGE_FUNDING_ETH);
 
-  console.log(`\n[Deploy] Funding ReleaseBridge on Chain A with 100 ETH...`);
-  await fundReleaseBridge(CHAIN_A_URL, releaseA.address, "100");
+  console.log(`\n[Deploy] Funding ReleaseBridge on Chain A with ${CONTRACT.BRIDGE_FUNDING_ETH} ETH...`);
+  await fundReleaseBridge(CHAIN_A_URL, releaseA.address, CONTRACT.BRIDGE_FUNDING_ETH);
 
   console.log("\n==========================================");
   console.log(" Deployment Complete! (Bidirectional)");

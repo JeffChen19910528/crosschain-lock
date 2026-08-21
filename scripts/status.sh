@@ -1,6 +1,7 @@
 #!/bin/bash
 # status.sh — 一鍵查看所有服務狀態
 PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+source "$PROJECT_ROOT/scripts/lib/env.sh"
 LOG_DIR="$PROJECT_ROOT/logs"
 
 # 顏色
@@ -13,44 +14,36 @@ ok()   { echo -e "  ${GREEN}[UP]${NC}   $1"; }
 fail() { echo -e "  ${RED}[DOWN]${NC} $1"; }
 warn() { echo -e "  ${YELLOW}[WARN]${NC} $1"; }
 
+# JSON 解析一律交給 node（專案本身的硬性依賴），避免額外要求安裝 jq/python3
+json_field() {
+  node -e "try { const d = JSON.parse(require('fs').readFileSync(0, 'utf8')); const v = $1; if (v !== undefined) console.log(v); } catch (_) {}"
+}
+
+check_chain() {
+  local label="$1" port="$2" pidfile="$3"
+  echo ""
+  echo "$label (port $port)"
+  local resp
+  if resp=$(curl -sf -X POST "http://127.0.0.1:$port" \
+       -H "Content-Type: application/json" \
+       -d '{"jsonrpc":"2.0","method":"eth_blockNumber","params":[],"id":1}' 2>/dev/null); then
+    local block=$(echo "$resp" | json_field "parseInt(d.result, 16)")
+    ok "RPC reachable — blockNumber: $block"
+    if [ -f "$pidfile" ]; then
+      local pid=$(cat "$pidfile")
+      kill -0 "$pid" 2>/dev/null && ok "Process running (PID $pid)" || warn "PID file exists but process $pid not found"
+    fi
+  else
+    fail "RPC not reachable at http://127.0.0.1:$port"
+  fi
+}
+
 echo "=========================================="
 echo " Cross-Chain Lab — Service Status"
 echo "=========================================="
 
-# ---- Chain A ----
-echo ""
-echo "Chain A (port 8545)"
-if curl -sf -X POST "http://127.0.0.1:8545" \
-     -H "Content-Type: application/json" \
-     -d '{"jsonrpc":"2.0","method":"eth_blockNumber","params":[],"id":1}' \
-     -o /tmp/_rpc_a.json 2>/dev/null; then
-  BLOCK_A=$(python3 -c "import json; d=json.load(open('/tmp/_rpc_a.json')); print(int(d['result'],16))" 2>/dev/null)
-  ok "RPC reachable — blockNumber: $BLOCK_A"
-  # PID
-  if [ -f "$LOG_DIR/chainA.pid" ]; then
-    PID=$(cat "$LOG_DIR/chainA.pid")
-    kill -0 "$PID" 2>/dev/null && ok "Process running (PID $PID)" || warn "PID file exists but process $PID not found"
-  fi
-else
-  fail "RPC not reachable at http://127.0.0.1:8545"
-fi
-
-# ---- Chain B ----
-echo ""
-echo "Chain B (port 8546)"
-if curl -sf -X POST "http://127.0.0.1:8546" \
-     -H "Content-Type: application/json" \
-     -d '{"jsonrpc":"2.0","method":"eth_blockNumber","params":[],"id":1}' \
-     -o /tmp/_rpc_b.json 2>/dev/null; then
-  BLOCK_B=$(python3 -c "import json; d=json.load(open('/tmp/_rpc_b.json')); print(int(d['result'],16))" 2>/dev/null)
-  ok "RPC reachable — blockNumber: $BLOCK_B"
-  if [ -f "$LOG_DIR/chainB.pid" ]; then
-    PID=$(cat "$LOG_DIR/chainB.pid")
-    kill -0 "$PID" 2>/dev/null && ok "Process running (PID $PID)" || warn "PID file exists but process $PID not found"
-  fi
-else
-  fail "RPC not reachable at http://127.0.0.1:8546"
-fi
+check_chain "Chain A" "$CHAIN_A_PORT" "$LOG_DIR/chainA.pid"
+check_chain "Chain B" "$CHAIN_B_PORT" "$LOG_DIR/chainB.pid"
 
 # ---- Oracle ----
 echo ""
@@ -71,31 +64,20 @@ fi
 # ---- Contracts ----
 echo ""
 echo "Contracts"
-if [ -f "$PROJECT_ROOT/build/chainA/LockBridge.json" ] && \
-   [ -f "$PROJECT_ROOT/build/chainB/ReleaseBridge.json" ]; then
-  ADDR_A=$(python3 -c "
-import json; d=json.load(open('$PROJECT_ROOT/build/chainA/LockBridge.json'))
-nets=list(d['networks'].values())
-print(nets[-1]['address'] if nets else 'not deployed')
-" 2>/dev/null)
-  ADDR_B=$(python3 -c "
-import json; d=json.load(open('$PROJECT_ROOT/build/chainB/ReleaseBridge.json'))
-nets=list(d['networks'].values())
-print(nets[-1]['address'] if nets else 'not deployed')
-" 2>/dev/null)
+LOCK_A="$PROJECT_ROOT/build/chainA/LockBridge.json"
+RELEASE_B="$PROJECT_ROOT/build/chainB/ReleaseBridge.json"
+if [ -f "$LOCK_A" ] && [ -f "$RELEASE_B" ]; then
+  ADDR_A=$(json_field "(Object.values(d.networks).pop() || {}).address || 'not deployed'" < "$LOCK_A")
+  ADDR_B=$(json_field "(Object.values(d.networks).pop() || {}).address || 'not deployed'" < "$RELEASE_B")
   ok "LockBridge    (Chain A): $ADDR_A"
   ok "ReleaseBridge (Chain B): $ADDR_B"
 
-  # ReleaseBridge 餘額
-  if curl -sf -X POST "http://127.0.0.1:8546" \
+  BAL_RESP=$(curl -sf -X POST "http://127.0.0.1:$CHAIN_B_PORT" \
        -H "Content-Type: application/json" \
-       -d "{\"jsonrpc\":\"2.0\",\"method\":\"eth_getBalance\",\"params\":[\"$ADDR_B\",\"latest\"],\"id\":1}" \
-       -o /tmp/_bal_b.json 2>/dev/null; then
-    BAL=$(python3 -c "
-import json; d=json.load(open('/tmp/_bal_b.json'))
-wei=int(d['result'],16); print(f'{wei/1e18:.4f} ETH')
-" 2>/dev/null)
-    echo "         ReleaseBridge balance: $BAL"
+       -d "{\"jsonrpc\":\"2.0\",\"method\":\"eth_getBalance\",\"params\":[\"$ADDR_B\",\"latest\"],\"id\":1}" 2>/dev/null)
+  if [ -n "$BAL_RESP" ]; then
+    BAL=$(echo "$BAL_RESP" | json_field "(Number(BigInt(d.result)) / 1e18).toFixed(4)")
+    [ -n "$BAL" ] && echo "         ReleaseBridge balance: $BAL ETH"
   fi
 else
   fail "Artifacts not found — run start-chains.sh first"

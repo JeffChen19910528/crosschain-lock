@@ -1,16 +1,17 @@
 require("@nomicfoundation/hardhat-toolbox");
+const { CHAIN_A, CHAIN_B } = require("./config/network");
 
 /** @type import('hardhat/config').HardhatUserConfig */
 module.exports = {
   solidity: "0.8.20",
   networks: {
     chainA: {
-      url: "http://127.0.0.1:8545",
-      chainId: 1337,
+      url: CHAIN_A.httpUrl,
+      chainId: CHAIN_A.chainId,
     },
     chainB: {
-      url: "http://127.0.0.1:8546",
-      chainId: 1338,
+      url: CHAIN_B.httpUrl,
+      chainId: CHAIN_B.chainId,
     },
   },
 };

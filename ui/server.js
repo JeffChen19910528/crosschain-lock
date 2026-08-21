@@ -1,6 +1,7 @@
 const express = require("express");
 const path    = require("path");
 const http    = require("http");
+const { CHAIN_A, CHAIN_B, UI } = require("../config/network");
 
 const app = express();
 app.use(express.json());
@@ -45,10 +46,10 @@ function rpcProxy(targetPort) {
   };
 }
 
-app.post("/rpc/chainA", rpcProxy(8545));
-app.post("/rpc/chainB", rpcProxy(8546));
+app.post("/rpc/chainA", rpcProxy(CHAIN_A.port));
+app.post("/rpc/chainB", rpcProxy(CHAIN_B.port));
 
-app.listen(3000, () => {
-  console.log("[UI] Server running at http://localhost:3000");
-  console.log("[UI] RPC proxy: /rpc/chainA → :8545 | /rpc/chainB → :8546");
+app.listen(UI.port, () => {
+  console.log(`[UI] Server running at http://localhost:${UI.port}`);
+  console.log(`[UI] RPC proxy: /rpc/chainA → :${CHAIN_A.port} | /rpc/chainB → :${CHAIN_B.port}`);
 });

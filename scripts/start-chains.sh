@@ -1,6 +1,7 @@
 #!/bin/bash
 set -e
 PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+source "$PROJECT_ROOT/scripts/lib/env.sh"
 LOG_DIR="$PROJECT_ROOT/logs"
 BUILD_DIR="$PROJECT_ROOT/build"
 mkdir -p "$LOG_DIR" "$BUILD_DIR/chainA" "$BUILD_DIR/chainB"
@@ -10,7 +11,7 @@ echo " Cross-Chain Lab - Starting Test Chains"
 echo "=========================================="
 
 # ---- 清理佔用 port 的行程 ----
-for PORT in 8545 8546; do
+for PORT in $CHAIN_A_PORT $CHAIN_B_PORT; do
   PID=$(lsof -ti tcp:$PORT 2>/dev/null || true)
   if [ -n "$PID" ]; then
     echo "[Setup] Killing process $PID on port $PORT"
@@ -22,27 +23,25 @@ done
 pkill -f "hardhat node" 2>/dev/null || true
 sleep 1
 
-# ---- 啟動 Chain A (port 8545, chainId 1337) ----
-echo "[1/4] Starting Chain A (port 8545)..."
+# ---- 啟動 Chain A ----
+echo "[1/4] Starting Chain A (port $CHAIN_A_PORT)..."
 cd "$PROJECT_ROOT"
-npx hardhat node --port 8545 > "$LOG_DIR/chainA.log" 2>&1 &
+npx hardhat node --port $CHAIN_A_PORT > "$LOG_DIR/chainA.log" 2>&1 &
 CHAIN_A_PID=$!
 echo "      PID: $CHAIN_A_PID"
 
-# ---- 啟動 Chain B (port 8546, chainId 1338) ----
-echo "[2/4] Starting Chain B (port 8546)..."
-npx hardhat node --port 8546 > "$LOG_DIR/chainB.log" 2>&1 &
+# ---- 啟動 Chain B ----
+echo "[2/4] Starting Chain B (port $CHAIN_B_PORT)..."
+npx hardhat node --port $CHAIN_B_PORT > "$LOG_DIR/chainB.log" 2>&1 &
 CHAIN_B_PID=$!
 echo "      PID: $CHAIN_B_PID"
 
 # ---- 等待鏈啟動 ----
 echo "[3/4] Waiting for chains to be ready..."
-for PORT in 8545 8546; do
+for PORT in $CHAIN_A_PORT $CHAIN_B_PORT; do
   echo -n "      Waiting for port $PORT..."
   for i in $(seq 1 30); do
-    if curl -sf -X POST "http://127.0.0.1:$PORT" \
-       -H "Content-Type: application/json" \
-       -d '{"jsonrpc":"2.0","method":"eth_blockNumber","params":[],"id":1}' > /dev/null 2>&1; then
+    if rpc_alive "http://127.0.0.1:$PORT"; then
       echo " ready!"
       break
     fi
@@ -69,8 +68,8 @@ echo "$CHAIN_B_PID" > "$LOG_DIR/chainB.pid"
 echo ""
 echo "=========================================="
 echo " Chains & Contracts Ready!"
-echo " Chain A : http://127.0.0.1:8545 (chainId 31337)"
-echo " Chain B : http://127.0.0.1:8546 (chainId 31337)"
+echo " Chain A : $CHAIN_A_URL"
+echo " Chain B : $CHAIN_B_URL"
 echo " Logs    : $LOG_DIR/"
 echo " Stop    : kill \$(cat logs/chainA.pid) \$(cat logs/chainB.pid)"
 echo "=========================================="

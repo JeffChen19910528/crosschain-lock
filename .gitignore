@@ -20,6 +20,7 @@ oracle/.env
 
 # Claude Code 本機設定（保留 skills/，排除本機設定）
 .claude/settings.local.json
+.claude_recovery/
 
 # 系統檔
 .DS_Store

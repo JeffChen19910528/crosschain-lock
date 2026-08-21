@@ -2,6 +2,8 @@ const ExcelJS = require("exceljs");
 const dayjs   = require("dayjs");
 const path    = require("path");
 const fs      = require("fs");
+const stats   = require("./lib/stats");
+const { STRESS } = require("../config/network");
 
 class ReportGenerator {
   async generate(results, summary) {
@@ -45,12 +47,12 @@ class ReportGenerator {
       { key: "失敗數",               value: summary.fail },
       { key: "成功率 (%)",           value: ((summary.success / Math.max(summary.totalTx, 1)) * 100).toFixed(2) },
       { key: "平均吞吐量 (TPS)",      value: summary.tps },
-      { key: "平均延遲 (ms)",         value: this._avgLatency(results) },
-      { key: "最小延遲 (ms)",         value: this._minLatency(results) },
-      { key: "最大延遲 (ms)",         value: this._maxLatency(results) },
-      { key: "P50 延遲 (ms)",        value: this._percentile(results, 50) },
-      { key: "P95 延遲 (ms)",        value: this._percentile(results, 95) },
-      { key: "P99 延遲 (ms)",        value: this._percentile(results, 99) },
+      { key: "平均延遲 (ms)",         value: stats.avgLatency(results) },
+      { key: "最小延遲 (ms)",         value: stats.minLatency(results) },
+      { key: "最大延遲 (ms)",         value: stats.maxLatency(results) },
+      { key: "P50 延遲 (ms)",        value: stats.percentile(results, 50) },
+      { key: "P95 延遲 (ms)",        value: stats.percentile(results, 95) },
+      { key: "P99 延遲 (ms)",        value: stats.percentile(results, 99) },
     ];
 
     if (summary.todMode) {
@@ -85,7 +87,7 @@ class ReportGenerator {
   // ── Sheet 2：每筆交易明細 ──────────────────────────────────────────────────
   _addDetailSheet(workbook, results, summary) {
     const sheet = workbook.addWorksheet("交易明細 Detail");
-    const cols = [
+    sheet.columns = [
       { header: "#",              key: "index",           width: 8  },
       { header: "批次 ID",        key: "batchId",         width: 10 },
       { header: "批次內提交序",   key: "positionInBatch", width: 14 },
@@ -104,7 +106,6 @@ class ReportGenerator {
       { header: "TxHash",         key: "txHash",          width: 68 },
       { header: "錯誤訊息",       key: "error",           width: 50 },
     ];
-    sheet.columns = cols;
 
     results.forEach(r => {
       sheet.addRow({
@@ -120,16 +121,14 @@ class ReportGenerator {
     // 成功/失敗/重排著色
     sheet.eachRow((row, rowNum) => {
       if (rowNum === 1) return;
-      const status     = row.getCell("status").value;
-      const todCell    = row.getCell("todReordered");
+      const status  = row.getCell("status").value;
+      const todCell = row.getCell("todReordered");
       row.getCell("status").fill = {
         type: "pattern", pattern: "solid",
         fgColor: { argb: status === "success" ? "FF90EE90" : "FFFF6B6B" },
       };
       if (String(todCell.value).includes("YES")) {
-        todCell.fill = {
-          type: "pattern", pattern: "solid", fgColor: { argb: "FFFBBF24" },
-        };
+        todCell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFFBBF24" } };
         todCell.font = { bold: true, color: { argb: "FF1E293B" } };
       }
     });
@@ -144,7 +143,7 @@ class ReportGenerator {
       { header: "該秒總交易",     key: "total",  width: 14 },
       { header: "該秒失敗",       key: "failed", width: 12 },
     ];
-    this._calcTpsBySecond(results).forEach(r => sheet.addRow(r));
+    stats.calcTpsBySecond(results).forEach(r => sheet.addRow(r));
     this._styleHeader(sheet);
   }
 
@@ -163,7 +162,7 @@ class ReportGenerator {
     ];
     this._styleHeader(sheet);
 
-    const data = this._calcByMinute(results);
+    const data = stats.calcByMinute(results);
     let cumSuccess = 0, cumTotal = 0;
     data.forEach(r => {
       cumSuccess += r.success;
@@ -178,88 +177,22 @@ class ReportGenerator {
         cumSuccess,
         cumTotal,
       });
-      // 成功率低於 80% 標橘色警示
       const rateVal = parseFloat(row.getCell("successRate").value);
-      if (rateVal < 80) {
+      if (rateVal < STRESS.SUCCESS_RATE_WARN_THRESHOLD_PCT) {
         row.getCell("successRate").fill = {
           type: "pattern", pattern: "solid", fgColor: { argb: "FFFBBF24" },
         };
       }
     });
 
-    // ── 嵌入折線圖 ──
-    const lastRow = data.length + 1;  // +1 for header
-
-    // 成功/失敗筆數折線圖
-    sheet.addChart("line", {
-      title: { name: "每分鐘交易量" },
-      series: [
-        {
-          name:   { sheetName: "每分鐘交易量", address: "B1" },
-          xValues: { sheetName: "每分鐘交易量", address: `A2:A${lastRow}` },
-          yValues: { sheetName: "每分鐘交易量", address: `B2:B${lastRow}` },
-        },
-        {
-          name:   { sheetName: "每分鐘交易量", address: "C1" },
-          xValues: { sheetName: "每分鐘交易量", address: `A2:A${lastRow}` },
-          yValues: { sheetName: "每分鐘交易量", address: `C2:C${lastRow}` },
-        },
-      ],
-      plotArea: { catAxis: { title: "分鐘" }, valAxis: { title: "筆數" } },
-      tl: { col: 9, row: 1 },
-      br: { col: 18, row: 20 },
-    });
-
-    // 累計成功折線圖
-    sheet.addChart("line", {
-      title: { name: "累計成功交易量" },
-      series: [
-        {
-          name:   { sheetName: "每分鐘交易量", address: "G1" },
-          xValues: { sheetName: "每分鐘交易量", address: `A2:A${lastRow}` },
-          yValues: { sheetName: "每分鐘交易量", address: `G2:G${lastRow}` },
-        },
-      ],
-      plotArea: { catAxis: { title: "分鐘" }, valAxis: { title: "累計筆數" } },
-      tl: { col: 9, row: 22 },
-      br: { col: 18, row: 41 },
-    });
-  }
-
-  _calcByMinute(results) {
-    if (!results.length) return [];
-    const sorted = [...results].sort((a, b) => new Date(a.timestamp) - new Date(b.timestamp));
-    const t0 = new Date(sorted[0].timestamp).getTime();
-    const buckets = {};
-
-    sorted.forEach(r => {
-      const min = Math.floor((new Date(r.timestamp).getTime() - t0) / 60000);
-      if (!buckets[min]) buckets[min] = { success: 0, failed: 0, latencies: [] };
-      if (r.status === "success") {
-        buckets[min].success++;
-        buckets[min].latencies.push(r.latency);
-      } else {
-        buckets[min].failed++;
-      }
-    });
-
-    // 補齊中間空缺的分鐘（確保折線圖連續）
-    const maxMin = Math.max(...Object.keys(buckets).map(Number));
-    return Array.from({ length: maxMin + 1 }, (_, min) => {
-      const b = buckets[min] || { success: 0, failed: 0, latencies: [] };
-      const total = b.success + b.failed;
-      const avgLatency = b.latencies.length
-        ? Math.round(b.latencies.reduce((s, v) => s + v, 0) / b.latencies.length)
-        : 0;
-      return { minute: min + 1, success: b.success, failed: b.failed, total, avgLatency };
-    });
+    // 註：exceljs（開源版）不提供 Worksheet.addChart API，故不在此嵌入折線圖；
+    // 本表資料完整，可於 Excel 內用「插入圖表」直接選取 A:C 或 A:G 繪製。
   }
 
   // ── Sheet 5：TOD 批次分析（僅 TOD 模式） ───────────────────────────────────
   _addTodSheet(workbook, results, summary) {
     const sheet = workbook.addWorksheet("TOD 批次分析");
 
-    // ─ 說明區 ─
     const descRows = [
       ["TOD（Transaction Order Dependence）批次分析"],
       [""],
@@ -274,18 +207,7 @@ class ReportGenerator {
     sheet.getRow(1).font = { bold: true, size: 13, color: { argb: "FFFBBF24" } };
     sheet.getRow(1).fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF1E3A5F" } };
 
-    // ─ 批次摘要表 ─
-    const batchMap = {};
-    results.forEach(r => {
-      if (!batchMap[r.batchId]) {
-        batchMap[r.batchId] = { total: 0, success: 0, reordered: 0, sameBlock: true, blockNums: new Set() };
-      }
-      const b = batchMap[r.batchId];
-      b.total++;
-      if (r.status === "success") b.success++;
-      if (r.todReordered === true) b.reordered++;
-      if (r.blockNumber !== null) b.blockNums.add(r.blockNumber);
-    });
+    const batchMap = stats.calcBatchSummary(results);
 
     sheet.addRow(["批次 ID", "總筆數", "成功", "TOD 重排", "同一區塊", "區塊號(s)"]);
     const headerRow = sheet.lastRow;
@@ -307,69 +229,26 @@ class ReportGenerator {
           sameBlock ? "YES" : "NO",
           [...b.blockNums].join(", "),
         ]);
-        // TOD 重排列著色
         if (b.reordered > 0) {
           row.getCell(4).fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFFBBF24" } };
           row.getCell(4).font = { bold: true, color: { argb: "FF1E293B" } };
         }
-        // 同一區塊著色（代表真正 mempool 競爭）
         if (sameBlock) {
           row.getCell(5).fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF86EFAC" } };
           row.getCell(5).font = { bold: true, color: { argb: "FF14532D" } };
         }
       });
 
-    sheet.getColumn(1).width = 10;
-    sheet.getColumn(2).width = 10;
-    sheet.getColumn(3).width = 10;
-    sheet.getColumn(4).width = 12;
-    sheet.getColumn(5).width = 12;
-    sheet.getColumn(6).width = 24;
+    [10, 10, 10, 12, 12, 24].forEach((w, i) => { sheet.getColumn(i + 1).width = w; });
 
-    // ─ 總計摘要 ─
     sheet.addRow([]);
-    const totalBatches  = Object.keys(batchMap).length;
-    const reorderBatches = Object.values(batchMap).filter(b => b.reordered > 0).length;
+    const totalBatches     = Object.keys(batchMap).length;
+    const reorderBatches   = Object.values(batchMap).filter(b => b.reordered > 0).length;
     const sameBlockBatches = Object.values(batchMap).filter(b => b.blockNums.size === 1).length;
     sheet.addRow([`總計：${totalBatches} 批，${reorderBatches} 批出現 TOD 重排，${sameBlockBatches} 批成功在同一區塊競爭`]);
     sheet.lastRow.getCell(1).font = { bold: true, color: { argb: "FF60A5FA" } };
   }
 
-  // ── 輔助計算 ───────────────────────────────────────────────────────────────
-  _avgLatency(results) {
-    const ok = results.filter(r => r.status === "success");
-    if (!ok.length) return 0;
-    return Math.round(ok.reduce((s, r) => s + r.latency, 0) / ok.length);
-  }
-  _minLatency(results) {
-    const ok = results.filter(r => r.status === "success");
-    return ok.length ? Math.min(...ok.map(r => r.latency)) : 0;
-  }
-  _maxLatency(results) {
-    const ok = results.filter(r => r.status === "success");
-    return ok.length ? Math.max(...ok.map(r => r.latency)) : 0;
-  }
-  _percentile(results, p) {
-    const sorted = results.filter(r => r.status === "success")
-      .map(r => r.latency).sort((a, b) => a - b);
-    if (!sorted.length) return 0;
-    return sorted[Math.max(0, Math.ceil((p / 100) * sorted.length) - 1)];
-  }
-  _calcTpsBySecond(results) {
-    const buckets = {};
-    const sorted = [...results].sort((a, b) => new Date(a.timestamp) - new Date(b.timestamp));
-    const t0 = sorted.length ? new Date(sorted[0].timestamp).getTime() : 0;
-    sorted.forEach(r => {
-      const sec = Math.floor((new Date(r.timestamp).getTime() - t0) / 1000);
-      if (!buckets[sec]) buckets[sec] = { total: 0, success: 0, failed: 0 };
-      buckets[sec].total++;
-      if (r.status === "success") buckets[sec].success++;
-      else buckets[sec].failed++;
-    });
-    return Object.entries(buckets)
-      .sort(([a], [b]) => parseInt(a) - parseInt(b))
-      .map(([sec, v]) => ({ second: parseInt(sec), tps: v.success, total: v.total, failed: v.failed }));
-  }
   _styleHeader(sheet) {
     sheet.getRow(1).eachCell(cell => {
       cell.font      = { bold: true, color: { argb: "FFFFFFFF" } };

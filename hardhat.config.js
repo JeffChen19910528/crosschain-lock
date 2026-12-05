@@ -1,17 +1,15 @@
-require("@nomicfoundation/hardhat-toolbox");
-const { CHAIN_A, CHAIN_B } = require("./config/network");
+const { CHAIN_A } = require("./config/network");
 
 /** @type import('hardhat/config').HardhatUserConfig */
 module.exports = {
-  solidity: "0.8.20",
+  solidity: {
+    version: "0.8.20",
+    settings: { optimizer: { enabled: true, runs: 200 } },
+  },
   networks: {
-    chainA: {
-      url: CHAIN_A.httpUrl,
-      chainId: CHAIN_A.chainId,
-    },
-    chainB: {
-      url: CHAIN_B.httpUrl,
-      chainId: CHAIN_B.chainId,
+    // `hardhat node` 使用這個網路；兩條鏈以 CHAIN_ID 區分，避免簽章交易跨鏈重放
+    hardhat: {
+      chainId: Number(process.env.CHAIN_ID || CHAIN_A.chainId),
     },
   },
 };

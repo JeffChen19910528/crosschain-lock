@@ -1,91 +1,64 @@
 /**
  * stress-test/lib/stats.js — 純統計計算，不涉及 Excel/展示邏輯
- * 由 report-generator.js 使用，讓「算什麼」與「怎麼畫」分開維護。
+ * 複雜度：彙總與分桶 O(n)，延遲百分位僅排序一次 O(n log n)。
+ * 不使用 Math.min(...array)（大量資料會超出呼叫堆疊上限）。
  */
-function avgLatency(results) {
-  const ok = results.filter(r => r.status === "success");
-  if (!ok.length) return 0;
-  return Math.round(ok.reduce((s, r) => s + r.latency, 0) / ok.length);
+
+/** 回傳 { avg, min, max, p50, p95, p99 }；pick 取不到值（null）的列略過 */
+function latencyStats(results, pick = r => (r.status === "success" ? r.latency : null)) {
+  const values = new Float64Array(results.length);
+  let n = 0, sum = 0;
+  for (const r of results) {
+    const v = pick(r);
+    if (v === null || v === undefined) continue;
+    values[n++] = v;
+    sum += v;
+  }
+  if (!n) return { avg: 0, min: 0, max: 0, p50: 0, p95: 0, p99: 0 };
+  const sorted = values.subarray(0, n).sort();
+  const at = p => sorted[Math.max(0, Math.ceil((p / 100) * n) - 1)];
+  return { avg: Math.round(sum / n), min: sorted[0], max: sorted[n - 1], p50: at(50), p95: at(95), p99: at(99) };
 }
 
-function minLatency(results) {
-  const ok = results.filter(r => r.status === "success");
-  return ok.length ? Math.min(...ok.map(r => r.latency)) : 0;
-}
-
-function maxLatency(results) {
-  const ok = results.filter(r => r.status === "success");
-  return ok.length ? Math.max(...ok.map(r => r.latency)) : 0;
-}
-
-function percentile(results, p) {
-  const sorted = results.filter(r => r.status === "success")
-    .map(r => r.latency).sort((a, b) => a - b);
-  if (!sorted.length) return 0;
-  return sorted[Math.max(0, Math.ceil((p / 100) * sorted.length) - 1)];
+/** 依時間分桶，回傳從第 0 桶起連續（含空桶）的陣列 */
+function bucketBy(results, sizeMs) {
+  let t0 = Infinity;
+  for (const r of results) if (r.startedAt < t0) t0 = r.startedAt;
+  const buckets = [];
+  for (const r of results) {
+    const i = Math.floor((r.startedAt - t0) / sizeMs);
+    while (buckets.length <= i) buckets.push({ success: 0, failed: 0, latencySum: 0 });
+    const b = buckets[i];
+    if (r.status === "success") { b.success++; b.latencySum += r.latency; }
+    else b.failed++;
+  }
+  return buckets;
 }
 
 function calcTpsBySecond(results) {
-  const buckets = {};
-  const sorted = [...results].sort((a, b) => new Date(a.timestamp) - new Date(b.timestamp));
-  const t0 = sorted.length ? new Date(sorted[0].timestamp).getTime() : 0;
-  sorted.forEach(r => {
-    const sec = Math.floor((new Date(r.timestamp).getTime() - t0) / 1000);
-    if (!buckets[sec]) buckets[sec] = { total: 0, success: 0, failed: 0 };
-    buckets[sec].total++;
-    if (r.status === "success") buckets[sec].success++;
-    else buckets[sec].failed++;
-  });
-  return Object.entries(buckets)
-    .sort(([a], [b]) => parseInt(a) - parseInt(b))
-    .map(([sec, v]) => ({ second: parseInt(sec), tps: v.success, total: v.total, failed: v.failed }));
+  return bucketBy(results, 1000).map((b, second) => ({
+    second, tps: b.success, total: b.success + b.failed, failed: b.failed,
+  }));
 }
 
 function calcByMinute(results) {
-  if (!results.length) return [];
-  const sorted = [...results].sort((a, b) => new Date(a.timestamp) - new Date(b.timestamp));
-  const t0 = new Date(sorted[0].timestamp).getTime();
-  const buckets = {};
-
-  sorted.forEach(r => {
-    const min = Math.floor((new Date(r.timestamp).getTime() - t0) / 60000);
-    if (!buckets[min]) buckets[min] = { success: 0, failed: 0, latencies: [] };
-    if (r.status === "success") {
-      buckets[min].success++;
-      buckets[min].latencies.push(r.latency);
-    } else {
-      buckets[min].failed++;
-    }
-  });
-
-  // 補齊中間空缺的分鐘（確保折線圖連續）
-  const maxMin = Math.max(...Object.keys(buckets).map(Number));
-  return Array.from({ length: maxMin + 1 }, (_, min) => {
-    const b = buckets[min] || { success: 0, failed: 0, latencies: [] };
-    const total = b.success + b.failed;
-    const avg = b.latencies.length
-      ? Math.round(b.latencies.reduce((s, v) => s + v, 0) / b.latencies.length)
-      : 0;
-    return { minute: min + 1, success: b.success, failed: b.failed, total, avgLatency: avg };
-  });
+  return bucketBy(results, 60000).map((b, i) => ({
+    minute: i + 1, success: b.success, failed: b.failed, total: b.success + b.failed,
+    avgLatency: b.success ? Math.round(b.latencySum / b.success) : 0,
+  }));
 }
 
 function calcBatchSummary(results) {
-  const batchMap = {};
-  results.forEach(r => {
-    if (!batchMap[r.batchId]) {
-      batchMap[r.batchId] = { total: 0, success: 0, reordered: 0, blockNums: new Set() };
-    }
-    const b = batchMap[r.batchId];
+  const batches = new Map();
+  for (const r of results) {
+    let b = batches.get(r.batchId);
+    if (!b) batches.set(r.batchId, b = { total: 0, success: 0, reordered: 0, blockNums: new Set() });
     b.total++;
     if (r.status === "success") b.success++;
     if (r.todReordered === true) b.reordered++;
     if (r.blockNumber !== null) b.blockNums.add(r.blockNumber);
-  });
-  return batchMap;
+  }
+  return batches;
 }
 
-module.exports = {
-  avgLatency, minLatency, maxLatency, percentile,
-  calcTpsBySecond, calcByMinute, calcBatchSummary,
-};
+module.exports = { latencyStats, calcTpsBySecond, calcByMinute, calcBatchSummary };

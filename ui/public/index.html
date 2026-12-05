@@ -4,7 +4,6 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Cross-Chain Lab — 跨鏈交易測試</title>
-  <script src="/web3.min.js"></script>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body { font-family: 'Segoe UI', Arial, sans-serif; background: #0f172a; color: #e2e8f0; min-height: 100vh; }
@@ -170,8 +169,8 @@
         <span class="dir-chain-label dir-chain-a">Chain A</span>
         <span class="dir-arrow">→</span>
         <span class="dir-chain-label dir-chain-b">Chain B</span>
-        <button class="dir-btn active-a" id="dirBtnAtoB" onclick="setDirection('AtoB')">A → B</button>
-        <button class="dir-btn" id="dirBtnBtoA" onclick="setDirection('BtoA')">B → A</button>
+        <button class="dir-btn active-a" id="dirBtnAtoB">A → B</button>
+        <button class="dir-btn" id="dirBtnBtoA">B → A</button>
       </div>
 
       <div class="form-row">
@@ -190,8 +189,8 @@
           <input type="number" id="amountInput" value="0.01" min="0.001" step="0.001" />
         </div>
         <div style="display:flex; align-items:flex-end;">
-          <button class="btn btn-primary" id="sendBtn" onclick="sendTx()">發送跨鏈交易</button>
-          <button class="btn btn-secondary" onclick="refreshBalances()">刷新餘額</button>
+          <button class="btn btn-primary" id="sendBtn">發送跨鏈交易</button>
+          <button class="btn btn-secondary" id="refreshBtn">刷新餘額</button>
         </div>
       </div>
       <div class="status-bar status-idle" id="statusBar">
@@ -203,7 +202,6 @@
     <div class="card">
       <h2>
         交易記錄
-        <button class="btn btn-secondary refresh-btn" onclick="renderTable()">刷新</button>
       </h2>
       <div style="overflow-x:auto; margin-top:16px;">
         <table>

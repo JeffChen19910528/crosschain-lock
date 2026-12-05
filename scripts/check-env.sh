@@ -86,37 +86,11 @@ if ! command -v ss &>/dev/null; then
 fi
 
 # ---- 6. npm 本地依賴 ----
-# 套件清單直接讀 package.json，避免與 dependencies 各自維護一份而漂移
+# 一律依 package-lock.json 安裝（版本固定、含完整性雜湊），不逐一安裝最新版
 echo ""
-echo "[Step 6] Checking/installing npm local packages..."
+echo "[Step 6] Installing locked npm packages..."
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
-
-PACKAGES=($(node -e "
-const pkg = require('./package.json');
-console.log(Object.keys(pkg.dependencies || {}).join(' '));
-"))
-DEV_PACKAGES=($(node -e "
-const pkg = require('./package.json');
-console.log(Object.keys(pkg.devDependencies || {}).join(' '));
-"))
-
-for pkg in "${PACKAGES[@]}"; do
-  if node -e "require('$pkg')" 2>/dev/null; then
-    echo "[OK]  npm:$pkg"
-  else
-    echo "[INSTALL] npm:$pkg"
-    npm install "$pkg"
-  fi
-done
-
-for pkg in "${DEV_PACKAGES[@]}"; do
-  if node -e "require('$pkg')" 2>/dev/null; then
-    echo "[OK]  npm:$pkg"
-  else
-    echo "[INSTALL] npm:$pkg"
-    npm install --save-dev "$pkg"
-  fi
-done
+npm ci
 
 # ---- 7. 最終報告 ----
 echo ""
